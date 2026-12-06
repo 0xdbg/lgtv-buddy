@@ -1,7 +1,5 @@
-use super::style::{DANGER, heading, label, primary, secondary};
 use crate::config::{Automation, Config, Device};
 use anyhow::{Context, Result, ensure};
-use eframe::egui::{self, RichText, TextEdit, Ui};
 use std::{
     fmt::Display,
     fs, io,
@@ -76,19 +74,19 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct DeviceDraft {
     pub original: Option<String>,
-    name: String,
+    pub name: String,
     pub address: String,
-    macs: String,
-    hdmi: Option<u8>,
-    manage: bool,
-    guard: bool,
-    connector: String,
-    port: String,
-    plaintext: bool,
-    wake_to: String,
+    pub macs: String,
+    pub hdmi: Option<u8>,
+    pub manage: bool,
+    pub guard: bool,
+    pub connector: String,
+    pub port: String,
+    pub plaintext: bool,
+    pub wake_to: String,
 }
 
 impl From<&Device> for DeviceDraft {
@@ -138,68 +136,12 @@ impl DeviceDraft {
             connector: (!connector.is_empty()).then(|| connector.to_owned()),
         })
     }
-
-    pub fn render(&mut self, ui: &mut Ui) {
-        ui.add_enabled_ui(self.original.is_none(), |ui| {
-            field(ui, "Device name", &mut self.name, "Living-room");
-        });
-        field(ui, "IPv4 address", &mut self.address, "192.168.1.50");
-        field(
-            ui,
-            "MAC addresses for Wake-on-LAN",
-            &mut self.macs,
-            "00:11:22:33:44:55",
-        );
-        ui.horizontal(|ui| {
-            ui.label("Preferred HDMI input");
-            egui::ComboBox::from_id_salt("preferred input")
-                .selected_text(
-                    self.hdmi
-                        .map(|input| format!("HDMI {input}"))
-                        .unwrap_or_else(|| "None".to_owned()),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.hdmi, None, "None");
-                    for input in 1..=4 {
-                        ui.selectable_value(&mut self.hdmi, Some(input), format!("HDMI {input}"));
-                    }
-                });
-        });
-        ui.separator();
-        ui.checkbox(&mut self.manage, "Manage this TV with the system service");
-        ui.add_enabled_ui(self.hdmi.is_some(), |ui| {
-            ui.checkbox(
-                &mut self.guard,
-                "Only power off or blank on the preferred HDMI input",
-            );
-        });
-        egui::CollapsingHeader::new("Advanced connection settings")
-            .default_open(
-                self.plaintext
-                    || !self.port.is_empty()
-                    || !self.connector.is_empty()
-                    || !self.wake_to.is_empty(),
-            )
-            .show(ui, |ui| {
-                field(ui, "DRM connector", &mut self.connector, "card1-HDMI-A-1");
-                field(
-                    ui,
-                    "Wake destination",
-                    &mut self.wake_to,
-                    "255.255.255.255:9",
-                );
-                field(ui, "WebSocket port", &mut self.port, "Default");
-                ui.checkbox(
-                    &mut self.plaintext,
-                    "Use unencrypted WebSockets for a legacy TV",
-                );
-            });
-    }
 }
 
+#[derive(Clone)]
 pub struct AutomationDraft {
-    wake_on_start: bool,
-    idle_seconds: String,
+    pub wake_on_start: bool,
+    pub idle_seconds: String,
 }
 
 impl From<&Automation> for AutomationDraft {
@@ -221,29 +163,6 @@ impl AutomationDraft {
             idle_seconds: parse_optional(&self.idle_seconds, "Idle delay")?,
         })
     }
-
-    pub fn render(&mut self, ui: &mut Ui, path: &Path) {
-        ui.checkbox(
-            &mut self.wake_on_start,
-            "Wake managed TVs when the service starts",
-        );
-        field(
-            ui,
-            "Blank when idle for this many seconds",
-            &mut self.idle_seconds,
-            "Disabled",
-        );
-        label(
-            ui,
-            "Idle detection uses the desktop’s systemd-logind idle hint.",
-        );
-        ui.separator();
-        label(
-            ui,
-            "The service uses its own config unless configured to read this file. Restart the service after changing its configuration.",
-        );
-        label(ui, path.display().to_string());
-    }
 }
 
 fn parse_optional<T: FromStr>(text: &str, field: &str) -> Result<Option<T>>
@@ -257,57 +176,5 @@ where
         text.parse()
             .map(Some)
             .map_err(|error| anyhow::anyhow!("{field}: {error}"))
-    }
-}
-
-fn field(ui: &mut Ui, title: &str, value: &mut String, hint: &str) {
-    let label = ui.label(title);
-    ui.add_sized(
-        [ui.available_width(), 33.0],
-        TextEdit::singleline(value).hint_text(hint),
-    )
-    .labelled_by(label.id);
-}
-
-#[derive(Default)]
-pub enum DialogAction {
-    #[default]
-    None,
-    Cancel,
-    Save,
-}
-
-pub fn form(
-    ctx: &egui::Context,
-    title: &str,
-    error: Option<&str>,
-    content: impl FnOnce(&mut Ui),
-) -> DialogAction {
-    let response = egui::Modal::new(egui::Id::new(title)).show(ctx, |ui| {
-        ui.set_width(440.0);
-        heading(ui, title);
-        ui.add_space(3.0);
-        egui::ScrollArea::vertical()
-            .max_height((ctx.content_rect().height() - 150.0).max(200.0))
-            .show(ui, content);
-        if let Some(message) = error {
-            ui.label(RichText::new(message).color(DANGER));
-        }
-        ui.add_space(6.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if primary(ui, "Save", 90.0).clicked() {
-                DialogAction::Save
-            } else if secondary(ui, "Cancel", 90.0).clicked() {
-                DialogAction::Cancel
-            } else {
-                DialogAction::None
-            }
-        })
-        .inner
-    });
-    if response.should_close() {
-        DialogAction::Cancel
-    } else {
-        response.inner
     }
 }

@@ -9,14 +9,20 @@ A Rust port of [LGTV Companion](https://github.com/JPersson77/LGTVCompanion) for
 
 ## Desktop app
 
-The optional Linux GUI runs on Wayland or X11 and uses OpenGL. From a repository checkout:
+The optional Linux GUI uses [GPUI](https://gpui.rs/) and Vulkan. It opens on native Wayland when launched from a Wayland session. It also supports X11. Install your distribution’s Vulkan driver and the GPUI build dependencies first. On Debian or Ubuntu:
+
+```sh
+sudo apt install build-essential pkg-config libssl-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
+```
+
+From a repository checkout:
 
 ```sh
 cargo install --locked --features gui --path .
 lgtv-buddy gui
 ```
 
-Open **Discover TVs** to find a TV on your network, or use **Add by IP**. Keep the TV awake, choose **Pair TV**, and accept the prompt on its screen. The dashboard provides power, screen, HDMI, volume, mute, remote buttons, and an app picker. **Edit TV** configures Wake-on-LAN and per-TV automation. **Settings** edits the service’s boot-wake and idle policies.
+Open **Discover TVs** to find a TV on your network, or use **Add by IP**. Keep the TV awake, choose **Pair TV**, and accept the prompt on its screen. The dashboard provides power, screen, HDMI, volume, mute, remote buttons, and an app picker. **Edit TV** configures Wake-on-LAN and per-TV automation. **Automation settings** edits the service’s boot-wake and idle policies.
 
 The GUI shares the CLI's config and pairing state. Use `--config` and `--state-dir` to select another profile. See [Automatic power](#automatic-power) for installing the system service and its separate configuration.
 

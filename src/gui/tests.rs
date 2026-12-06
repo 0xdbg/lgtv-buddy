@@ -1,61 +1,12 @@
 use super::*;
-use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
 use futures_util::{SinkExt, StreamExt};
-use std::time::Duration;
-use tokio::{net::TcpListener, time::sleep};
+use serde_json::json;
+use std::sync::mpsc;
+use tokio::net::TcpListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
-fn frame(app: &mut Desktop, ctx: &egui::Context, events: Vec<Event>) -> egui::FullOutput {
-    ctx.run(
-        RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1130.0, 770.0))),
-            events,
-            ..Default::default()
-        },
-        |ctx| app.draw(ctx),
-    )
-}
-
-fn text_center(shape: &Shape, text: &str) -> Option<Pos2> {
-    match shape {
-        Shape::Text(shape) if shape.galley.text() == text => {
-            Some(shape.pos + shape.galley.rect.center().to_vec2())
-        }
-        Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_center(shape, text)),
-        _ => None,
-    }
-}
-
-fn click(app: &mut Desktop, ctx: &egui::Context, text: &str) {
-    let output = frame(app, ctx, vec![]);
-    let pos = output
-        .shapes
-        .iter()
-        .find_map(|shape| text_center(&shape.shape, text))
-        .unwrap_or_else(|| panic!("Cannot find visible control {text:?}"));
-    let button = |pressed| Event::PointerButton {
-        pos,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
-    frame(app, ctx, vec![Event::PointerMoved(pos), button(true)]);
-    frame(app, ctx, vec![button(false)]);
-}
-
-async fn settle(app: &mut Desktop, ctx: &egui::Context) {
-    for _ in 0..200 {
-        frame(app, ctx, vec![]);
-        if app.current_work.is_none() {
-            return;
-        }
-        sleep(Duration::from_millis(10)).await;
-    }
-    panic!("Operation still pending: {:?}", app.current_work);
-}
-
 #[tokio::test]
-async fn dashboard_pairs_a_tv_and_controls_it_through_webos() -> Result<()> {
+async fn gpui_actions_pair_and_control_a_webos_tv() -> Result<()> {
     let files = tempfile::tempdir()?;
     let config_file = files.path().join("config.json");
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -101,36 +52,26 @@ async fn dashboard_pairs_a_tv_and_controls_it_through_webos() -> Result<()> {
             });
         }
     });
-    let ctx = egui::Context::default();
-    style::install(&ctx);
-    let mut app = Desktop::new(
-        config_file,
-        files.path().join("state"),
-        tokio::runtime::Handle::current(),
-        &ctx,
-    );
-    click(&mut app, &ctx, "Pair TV");
-    assert!(app.current_work.is_some());
-    settle(&mut app, &ctx).await;
-    assert_eq!(app.tv["desk"].power.as_deref(), Some("Active"));
-    assert_eq!(app.tv["desk"].volume, Some(24));
-    assert!(app.is_paired(&app.config.devices[0]));
+    let config = Config::read(&config_file)?;
+    let device = &config.devices[0];
+    let state = files.path().join("state");
+    assert_eq!(Work::Pair.run(device, &state).await?["paired"], true);
+    assert!(Client::is_paired(device, &state)?);
+    let status = Work::Refresh.run(device, &state).await?;
+    assert_eq!(status["power"]["state"], "Active");
+    assert_eq!(audio_state(&status["audio"]), (Some(24), Some(false)));
 
-    click(&mut app, &ctx, "Screen off");
-    settle(&mut app, &ctx).await;
-    assert_eq!(app.tv["desk"].power.as_deref(), Some("Screen Off"));
-
-    click(&mut app, &ctx, "Mute");
-    settle(&mut app, &ctx).await;
-    assert_eq!(app.tv["desk"].mute, Some(true));
-
-    click(&mut app, &ctx, "Open an app");
-    settle(&mut app, &ctx).await;
-    assert!(matches!(app.dialog, Some(Dialog::Apps { .. })));
-    // A modal settles its centered size on the second frame.
-    frame(&mut app, &ctx, vec![]);
-    click(&mut app, &ctx, "Movies");
-    settle(&mut app, &ctx).await;
+    Work::Control(Command::ScreenOff, "Screen off")
+        .run(device, &state)
+        .await?;
+    Work::Control(Command::Mute { mode: Switch::On }, "Muted")
+        .run(device, &state)
+        .await?;
+    let payload = Work::Apps.run(device, &state).await?;
+    let id = installed_apps(&payload).pop().unwrap().id;
+    Work::Control(Command::Launch { id }, "App opened")
+        .run(device, &state)
+        .await?;
     server.abort();
 
     let mut seen = Vec::new();
@@ -151,34 +92,28 @@ async fn dashboard_pairs_a_tv_and_controls_it_through_webos() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn desktop_creates_a_shared_config_and_detects_external_edits() -> Result<()> {
-    let files = tempfile::tempdir()?;
-    let config_file = files.path().join("config.json");
-    let ctx = egui::Context::default();
-    style::install(&ctx);
-    let mut app = Desktop::new(
-        config_file.clone(),
-        files.path().join("state"),
-        tokio::runtime::Handle::current(),
-        &ctx,
-    );
-    click(&mut app, &ctx, "Add by IP");
-    frame(&mut app, &ctx, vec![]);
-    click(&mut app, &ctx, "Living-room");
-    frame(&mut app, &ctx, vec![Event::Text("office".to_owned())]);
-    click(&mut app, &ctx, "192.168.1.50");
-    frame(&mut app, &ctx, vec![Event::Text("192.0.2.3".to_owned())]);
-    click(&mut app, &ctx, "Save");
-    assert!(app.dialog.is_none(), "form error: {:?}", app.form_error);
-    assert_eq!(Config::read(&config_file)?.devices[0].name, "office");
+#[test]
+fn editor_writes_cli_configuration_and_preserves_external_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("config.json");
+    let mut file = ConfigFile::new(path.clone());
+    let mut config = file.read()?;
+    let draft = DeviceDraft {
+        name: "office".into(),
+        address: "192.0.2.3".into(),
+        macs: "00:11:22:33:44:55, 66:77:88:99:aa:bb".into(),
+        hdmi: Some(2),
+        ..Default::default()
+    };
+    config.devices.push(draft.build()?);
+    file.save(&config)?;
+    let device = Config::read(&path)?.devices.remove(0);
+    assert_eq!((device.name.as_str(), device.hdmi), ("office", Some(2)));
+    assert_eq!(device.macs.len(), 2);
 
-    let new_config = json!({"devices":[{"name":"other","address":"192.0.2.5"}]}).to_string();
-    std::fs::write(&config_file, &new_config)?;
-    assert!(
-        app.persist(vec![], crate::config::Automation::default())
-            .is_err()
-    );
-    assert_eq!(std::fs::read_to_string(&config_file)?, new_config);
+    let external = br#"{"devices":[]}"#;
+    std::fs::write(&path, external)?;
+    assert!(file.save(&config).is_err());
+    assert_eq!(std::fs::read(path)?, external);
     Ok(())
 }
