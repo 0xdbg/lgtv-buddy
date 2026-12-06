@@ -1,0 +1,27 @@
+[Unit]
+Description=LG webOS display power management
+After=network-online.target systemd-logind.service
+Wants=network-online.target
+Requires=systemd-logind.service
+
+[Service]
+Type=simple
+User=lgtv-buddy
+Group=lgtv-buddy
+StateDirectory=lgtv-buddy
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/lgtv-buddy --config /etc/lgtv-buddy/config.json --state-dir /var/lib/lgtv-buddy daemon
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
