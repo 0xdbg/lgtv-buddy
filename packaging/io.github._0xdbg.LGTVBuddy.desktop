@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=LGTV Buddy
+Comment=Discover and control LG webOS televisions
+Exec=lgtv-buddy gui
+Icon=video-display
+Terminal=false
+Categories=Utility;
+Keywords=LG;TV;webOS;Remote;

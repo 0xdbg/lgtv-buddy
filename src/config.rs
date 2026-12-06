@@ -1,21 +1,25 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
+#[cfg(feature = "gui")]
+use serde::Serialize;
 use std::{
     env, fs,
     net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
 };
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "gui", derive(Serialize))]
 pub struct Config {
     pub devices: Vec<Device>,
     #[serde(default)]
     pub automation: Automation,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "gui", derive(Serialize))]
 pub struct Automation {
     pub wake_on_start: bool,
     pub idle_seconds: Option<u64>,
@@ -23,6 +27,7 @@ pub struct Automation {
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "gui", derive(Serialize))]
 pub struct Device {
     pub name: String,
     pub address: Ipv4Addr,
@@ -63,15 +68,25 @@ impl Device {
 impl Config {
     pub fn read(path: &Path) -> Result<Self> {
         let data = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let config: Self = serde_json::from_slice(&data)
+        let config = Self::parse(&data)
             .with_context(|| format!("invalid configuration in {}", path.display()))?;
         ensure!(!config.devices.is_empty(), "configure at least one device");
+        Ok(config)
+    }
+
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        let config: Self = serde_json::from_slice(data)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<()> {
         ensure!(
-            config.automation.idle_seconds != Some(0),
+            self.automation.idle_seconds != Some(0),
             "idle_seconds must be positive"
         );
         let mut names = std::collections::HashSet::new();
-        for device in &config.devices {
+        for device in &self.devices {
             ensure!(
                 valid_name(&device.name),
                 "invalid device name {:?}",
@@ -109,7 +124,7 @@ impl Config {
                 parse_mac(mac).with_context(|| format!("{}: invalid MAC {mac:?}", device.name))?;
             }
         }
-        Ok(config)
+        Ok(())
     }
 
     pub fn select(&self, names: &[String]) -> Result<Vec<&Device>> {

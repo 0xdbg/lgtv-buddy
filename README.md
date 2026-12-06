@@ -7,6 +7,26 @@ A Rust port of [LGTV Companion](https://github.com/JPersson77/LGTVCompanion) for
 - Automate power on suspend, resume, shutdown, and reboot through systemd-logind. Optionally blank on desktop idle or manage a TV when its DRM connector changes.
 - Script any CLI command with per-TV JSON output or send a custom webOS SSAP request.
 
+## Desktop app
+
+The optional Linux GUI runs on Wayland or X11 and uses OpenGL. From a repository checkout:
+
+```sh
+cargo install --locked --features gui --path .
+lgtv-buddy gui
+```
+
+Open **Discover TVs** to find a TV on your network, or use **Add by IP**. Keep the TV awake, choose **Pair TV**, and accept the prompt on its screen. The dashboard provides power, screen, HDMI, volume, mute, remote buttons, and an app picker. **Edit TV** configures Wake-on-LAN and per-TV automation. **Settings** edits the service’s boot-wake and idle policies.
+
+The GUI shares the CLI's config and pairing state. Use `--config` and `--state-dir` to select another profile. See [Automatic power](#automatic-power) for installing the system service and its separate configuration.
+
+To add a menu entry, install the following file with `lgtv-buddy` available on your desktop session's PATH.
+
+```sh
+install -Dm0644 packaging/io.github._0xdbg.LGTVBuddy.desktop \
+  "${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github._0xdbg.LGTVBuddy.desktop"
+```
+
 ## Build and pair
 
 Install a current stable Rust toolchain, a C compiler, pkg-config, and OpenSSL development headers (`libssl-dev` on Debian/Ubuntu, `openssl-devel` on Fedora). On the TV, enable **TV On With Mobile** / **Turn on via Wi-Fi** for network wake, including with Ethernet. Use a reserved IPv4 address and the MAC address of the TV's active network interface.
@@ -82,14 +102,14 @@ journalctl -u lgtv-buddy.service -b
 - Set `connector` only if you want topology automation. Look at `/sys/class/drm/*/enabled` to identify a connector that follows your desktop's display state. When that connector turns off the daemon powers the TV off, and when it turns on the daemon wakes the TV.
 - SSDP discovery and broadcast Wake-on-LAN typically need the PC and TV on the same LAN. If discovery returns nothing, use the IP address from the TV or router. Some LG OLED models refuse to wake during a pixel refresh.
 
-This release provides a CLI and system service. The upstream Windows GUI, named-pipe API, streaming integration, and model-specific Luna settings commands are outside its current scope. webOS apps, power states, and SSAP command availability vary by TV model and firmware.
+LGTV Buddy provides a Linux desktop app, CLI, and system service. The upstream named-pipe API, streaming integration, and model-specific Luna settings commands are outside its current scope. webOS apps, power states, and SSAP command availability vary by TV model and firmware.
 
 ## Development
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-features
 ```
 
 The registration manifests are from [LGTV Companion's webOS definitions](https://github.com/JPersson77/LGTVCompanion/blob/a37d054296d4957d607d8509272ad211d4a44e50/Common/lg_api.h). Both projects use the [MIT license](LICENSE).

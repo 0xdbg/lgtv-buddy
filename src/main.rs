@@ -1,6 +1,8 @@
 mod automation;
 mod config;
 mod discovery;
+#[cfg(feature = "gui")]
+mod gui;
 mod webos;
 
 use anyhow::{Context, Result, bail};
@@ -36,6 +38,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Open the desktop control panel
+    #[cfg(feature = "gui")]
+    Gui,
     /// Find TVs advertising their webOS service on the local network
     Discover {
         #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=30))]
@@ -141,6 +146,15 @@ async fn run(cli: Cli) -> Result<bool> {
         Some(path) => path,
         None => default_dir("XDG_CONFIG_HOME", ".config")?.join("config.json"),
     };
+    #[cfg(feature = "gui")]
+    if let Command::Gui = cli.command {
+        if !cli.device.is_empty() {
+            bail!("select the TV from the desktop app");
+        }
+        let state = state_path(cli.state_dir)?;
+        gui::run(path, state)?;
+        return Ok(true);
+    }
     let config = Config::read(&path)?;
     let devices = config.select(&cli.device)?;
     if let Command::List = cli.command {
@@ -155,10 +169,7 @@ async fn run(cli: Cli) -> Result<bool> {
         return Ok(true);
     }
 
-    let state = match cli.state_dir {
-        Some(path) => path,
-        None => default_dir("XDG_STATE_HOME", ".local/state")?,
-    };
+    let state = state_path(cli.state_dir)?;
     match cli.command {
         Command::Daemon => {
             automation::run(&config.automation, &devices, &state)
@@ -187,6 +198,10 @@ async fn run(cli: Cli) -> Result<bool> {
             .await,
         ),
     }
+}
+
+fn state_path(path: Option<PathBuf>) -> Result<PathBuf> {
+    path.map_or_else(|| default_dir("XDG_STATE_HOME", ".local/state"), Ok)
 }
 
 fn print_results(results: Vec<(&Device, Result<Value>)>) -> Result<bool> {

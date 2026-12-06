@@ -49,6 +49,11 @@ pub struct Client<'a> {
 }
 
 impl<'a> Client<'a> {
+    #[cfg(feature = "gui")]
+    pub fn is_paired(device: &Device, state: &Path) -> Result<bool> {
+        Ok(Self::load_pairing(device, state)?.is_some())
+    }
+
     pub async fn pair(device: &'a Device, state: &Path) -> Result<Value> {
         let existing = Self::load_pairing(device, state)?;
         let pinned = existing

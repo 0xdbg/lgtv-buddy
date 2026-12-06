@@ -15,7 +15,7 @@ const GROUP: &str = "239.255.255.250:1900";
 
 #[derive(Serialize)]
 pub struct Discovered {
-    address: IpAddr,
+    pub address: IpAddr,
     location: Option<String>,
     server: Option<String>,
 }
