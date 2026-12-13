@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     net::{TcpStream, UdpSocket},
     time::{Instant, sleep, timeout},
 };
@@ -26,6 +26,7 @@ pub const LAUNCH: &str = "system.launcher/launch";
 pub const TURN_OFF: &str = "system/turnOff";
 
 const REQUEST_TIME: Duration = Duration::from_secs(5);
+const CLOSE_TIME: Duration = Duration::from_millis(250);
 const PAIR_TIME: Duration = Duration::from_secs(45);
 const WAKE_TIME: Duration = Duration::from_secs(30);
 
@@ -232,7 +233,7 @@ impl<'a> Client<'a> {
     }
 
     pub async fn close(&mut self) {
-        let _ = timeout(Duration::from_millis(250), self.socket.close(None)).await;
+        let _ = timeout(CLOSE_TIME, self.socket.close(None)).await;
     }
 
     pub async fn request(&mut self, uri: &str, payload: Value) -> Result<Value> {
@@ -282,7 +283,7 @@ impl<'a> Client<'a> {
                     .danger_accept_invalid_certs(true)
                     .danger_accept_invalid_hostnames(true)
                     .build()?;
-                let tls = tokio_native_tls::TlsConnector::from(tls)
+                let mut tls = tokio_native_tls::TlsConnector::from(tls)
                     .connect(&address.to_string(), tcp)
                     .await?;
                 let certificate = tls
@@ -291,6 +292,8 @@ impl<'a> Client<'a> {
                     .context("TV did not send a TLS certificate")?;
                 let fingerprint = format!("{:x}", Sha256::digest(certificate.to_der()?));
                 if pin.is_some_and(|pin| pin != fingerprint) {
+                    // Send close_notify without letting a shutdown error mask the pin mismatch.
+                    let _ = timeout(CLOSE_TIME, tls.shutdown()).await;
                     return Err(IdentityError(format!(
                         "TV TLS certificate changed (received {fingerprint})"
                     ))
@@ -635,16 +638,9 @@ mod tests {
             let (stream, _) = listener.accept().await?;
             let mut stream = changed_tls.accept(stream).await?;
             let mut byte = [0];
-            // The client must close before it writes a WebSocket handshake.
-            match tokio::io::AsyncReadExt::read(&mut stream, &mut byte).await {
-                Ok(0) => {}
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset
-                    ) => {}
-                other => panic!("unexpected TLS application data: {other:?}"),
-            }
+            // Require a clean TLS shutdown before any WebSocket handshake bytes.
+            let received = tokio::io::AsyncReadExt::read(&mut stream, &mut byte).await?;
+            assert_eq!(received, 0, "unexpected TLS application data");
             Ok::<_, anyhow::Error>(())
         });
 
