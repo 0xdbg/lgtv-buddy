@@ -35,7 +35,13 @@ async fn gpui_actions_pair_and_control_a_webos_tv() -> Result<()> {
                                 json!({"volumeStatus":{"volume":24,"muteStatus":false}})
                             }
                             "ssap://com.webos.applicationManager/listLaunchPoints" => {
-                                json!({"launchPoints":[{"id":"movie-app","title":"Movies"}]})
+                                json!({"launchPoints":[
+                                    {"id":"movie-app","title":"Movies"},
+                                    {"id":"", "title":"Invalid"},
+                                    {"id":"music","title":""},
+                                    {"id":"second","title":"movies"},
+                                    {"id":"audio"}
+                                ]})
                             }
                             _ => json!({"state":"Active","returnValue":true}),
                         };
@@ -59,17 +65,33 @@ async fn gpui_actions_pair_and_control_a_webos_tv() -> Result<()> {
     assert!(Client::is_paired(device, &state)?);
     let status = Work::Refresh.run(device, &state).await?;
     assert_eq!(status["power"]["state"], "Active");
-    assert_eq!(audio_state(&status["audio"]), (Some(24), Some(false)));
+    let mut tv = TvState::default();
+    tv.refresh(&status);
+    assert_eq!((tv.volume, tv.mute), (Some(24), Some(false)));
 
-    Work::Control(Command::ScreenOff, "Screen off")
+    Work::Control(Command::ScreenOff)
         .run(device, &state)
         .await?;
-    Work::Control(Command::Mute { mode: Switch::On }, "Muted")
+    Work::Control(Command::Mute { mode: Switch::On })
         .run(device, &state)
         .await?;
     let payload = Work::Apps.run(device, &state).await?;
-    let id = installed_apps(&payload).pop().unwrap().id;
-    Work::Control(Command::Launch { id }, "App opened")
+    let apps = installed_apps(&payload);
+    let entries: Vec<_> = apps
+        .iter()
+        .map(|app| (app.id.as_str(), app.title.as_str()))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("audio", "audio"),
+            ("movie-app", "Movies"),
+            ("second", "movies"),
+            ("music", "music"),
+        ]
+    );
+    let id = apps[1].id.clone();
+    Work::Control(Command::Launch { id })
         .run(device, &state)
         .await?;
     server.abort();
@@ -90,6 +112,62 @@ async fn gpui_actions_pair_and_control_a_webos_tv() -> Result<()> {
                 && request["payload"]["id"] == "movie-app")
     );
     Ok(())
+}
+
+#[test]
+fn refresh_failure_clears_readings_but_preserves_pairing() {
+    let mut tv = TvState::default();
+    tv.sync_pairing(Ok(true));
+    assert!(tv.needs_refresh());
+    tv.refresh(&json!({"power":{"state":"Active"}, "audio":{"volume":42, "muted":true}}));
+    tv.sync_pairing(Ok(true));
+    assert!(tv.screen_on());
+    assert_eq!((tv.volume, tv.mute), (Some(42), Some(true)));
+    assert!(!tv.needs_refresh());
+
+    tv.failed(&Work::Refresh, anyhow::anyhow!("offline"));
+    assert!(tv.paired);
+    assert!(!tv.needs_refresh());
+    assert_eq!(tv.status(), "Status unavailable");
+    assert_eq!((tv.volume, tv.mute), (None, None));
+    assert_eq!(tv.error.as_deref(), Some("offline"));
+
+    tv.sync_pairing(Ok(false));
+    assert_eq!(tv.status(), "Not paired");
+    assert!(tv.error.is_none());
+}
+
+#[test]
+fn volume_steps_respect_unknown_levels_and_limits() {
+    let mut tv = TvState::default();
+    for (volume, down, up) in [
+        (None, None, None),
+        (Some(0), None, Some(5)),
+        (Some(2), Some(0), Some(7)),
+        (Some(98), Some(93), Some(100)),
+        (Some(100), Some(95), None),
+    ] {
+        tv.volume = volume;
+        assert_eq!((tv.volume_step(-5), tv.volume_step(5)), (down, up));
+    }
+}
+
+#[test]
+fn commands_update_only_the_affected_readings() {
+    let mut tv = TvState::default();
+    tv.sync_pairing(Ok(true));
+    tv.controlled(Command::ScreenOff, &json!({}));
+    tv.controlled(Command::Volume { level: Some(20) }, &json!({}));
+    tv.controlled(Command::Mute { mode: Switch::On }, &json!({}));
+    assert_eq!(tv.status(), "Screen off");
+    assert_eq!((tv.volume, tv.mute), (Some(20), Some(true)));
+
+    tv.controlled(
+        Command::PowerOff,
+        &json!({"skipped": "Already inactive", "state":"Active Standby"}),
+    );
+    assert_eq!(tv.status(), "Active Standby");
+    assert_eq!(tv.notice.as_deref(), Some("Already inactive"));
 }
 
 #[test]

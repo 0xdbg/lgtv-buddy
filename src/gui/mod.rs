@@ -1,3 +1,6 @@
+mod assets;
+mod dashboard;
+mod dialogs;
 mod editor;
 mod form;
 mod model;
@@ -14,14 +17,11 @@ use anyhow::Result;
 use editor::{ConfigFile, DeviceDraft};
 use form::{AutomationForm, DeviceForm, Field};
 use gpui::{
-    App, AppContext, Application, Bounds, Context, TitlebarOptions, Window, WindowBounds,
-    WindowDecorations, WindowOptions, px, rgb, size,
+    App, AppContext, Application, Bounds, Context, ScrollStrategy, Subscription, TitlebarOptions,
+    UniformListScrollHandle, Window, WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
-use gpui_component::{
-    Root,
-    theme::{Theme, ThemeMode},
-};
-use model::{InstalledApp, Work, audio_state, installed_apps};
+use gpui_component::Root;
+use model::{AppCatalog, InstalledApp, TvState, Work, installed_apps};
 use serde_json::Value;
 use std::{
     cell::RefCell,
@@ -37,60 +37,86 @@ pub fn run(config: PathBuf, state: PathBuf) -> Result<()> {
     let runtime = tokio::runtime::Handle::current();
     let result = Rc::new(RefCell::new(Ok(())));
     let window_result = Rc::clone(&result);
-    Application::new().run(move |cx: &mut App| {
-        gpui_component::init(cx);
-        Theme::change(ThemeMode::Light, None, cx);
-        let theme = Theme::global_mut(cx);
-        theme.colors.primary = rgb(style::GREEN).into();
-        theme.colors.primary_foreground = rgb(0xffffff).into();
-        theme.colors.border = rgb(style::BORDER).into();
-        theme.colors.background = rgb(style::PAPER).into();
-        theme.colors.foreground = rgb(style::INK).into();
-        theme.radius = px(9.);
-        let bounds = Bounds::centered(None, size(px(1100.), px(750.)), cx);
-        let opened = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(890.), px(640.))),
-                window_decorations: Some(WindowDecorations::Server),
-                app_id: Some(APP_ID.to_owned()),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("LGTV Buddy".into()),
+    Application::new()
+        .with_assets(assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            style::init(cx);
+            let bounds = Bounds::centered(None, size(px(1040.), px(680.)), cx);
+            let opened = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(890.), px(640.))),
+                    window_decorations: Some(WindowDecorations::Server),
+                    app_id: Some(APP_ID.to_owned()),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("LGTV Buddy".into()),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            },
-            |window, cx| {
-                let desktop = cx.new(|cx| {
-                    let mut desktop = Desktop::new(config, state, runtime);
-                    desktop.reload(cx);
-                    desktop
-                });
-                cx.new(|cx| Root::new(desktop, window, cx))
-            },
-        );
-        if let Err(error) = opened {
-            *window_result.borrow_mut() = Err(error);
-            cx.quit();
-        } else {
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            cx.activate(true);
-        }
-    });
+                },
+                |window, cx| {
+                    let desktop = cx.new(|cx| {
+                        let mut desktop = Desktop::new(config, state, runtime);
+                        desktop.reload(cx);
+                        desktop
+                    });
+                    cx.new(|cx| Root::new(desktop, window, cx))
+                },
+            );
+            if let Err(error) = opened {
+                *window_result.borrow_mut() = Err(error);
+                cx.quit();
+            } else {
+                cx.on_window_closed(|cx| {
+                    if cx.windows().is_empty() {
+                        cx.quit();
+                    }
+                })
+                .detach();
+                cx.activate(true);
+            }
+        });
     result.replace(Ok(()))
 }
 
-#[derive(Default)]
-struct TvState {
-    power: Option<String>,
-    volume: Option<u8>,
-    mute: Option<bool>,
-    notice: Option<(String, bool)>,
+struct AppsDialog {
+    name: String,
+    apps: Option<AppCatalog>,
+    search: Field,
+    scroll: UniformListScrollHandle,
+    _search_subscription: Subscription,
+}
+
+impl AppsDialog {
+    fn new(name: String, search: Field, search_subscription: Subscription) -> Self {
+        Self {
+            name,
+            apps: None,
+            search,
+            scroll: UniformListScrollHandle::new(),
+            _search_subscription: search_subscription,
+        }
+    }
+
+    fn set_apps(&mut self, apps: Vec<InstalledApp>, query: &str) {
+        let mut catalog = AppCatalog::new(apps);
+        catalog.set_query(query);
+        self.apps = Some(catalog);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    fn update_query(&mut self, query: &str) -> bool {
+        let Some(catalog) = &mut self.apps else {
+            return false;
+        };
+        if catalog.set_query(query) {
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 enum Dialog {
@@ -98,11 +124,7 @@ enum Dialog {
     Settings(AutomationForm),
     Discover,
     Remove(String),
-    Apps {
-        name: String,
-        apps: Option<Vec<InstalledApp>>,
-        search: Field,
-    },
+    Apps(AppsDialog),
 }
 
 struct Desktop {
@@ -141,17 +163,7 @@ impl Desktop {
     fn reload(&mut self, cx: &mut Context<Self>) {
         match self.file.read() {
             Ok(config) => {
-                self.config = config;
-                self.load_error = None;
-                self.tv.clear();
-                let next = self
-                    .selected_device()
-                    .or_else(|| self.config.devices.first())
-                    .map(|device| device.name.clone());
-                self.selected = None;
-                if let Some(name) = next {
-                    self.select(name, cx);
-                }
+                self.apply_config(config, self.selected.clone(), cx);
             }
             Err(error) => self.load_error = Some(format!("{error:#}")),
         }
@@ -164,36 +176,49 @@ impl Desktop {
             .find(|device| Some(&device.name) == self.selected.as_ref())
     }
 
+    fn apply_config(&mut self, config: Config, selected: Option<String>, cx: &mut Context<Self>) {
+        self.config = config;
+        self.load_error = None;
+        self.tv.clear();
+        self.selected = selected;
+        if let Some(device) = self
+            .selected_device()
+            .or_else(|| self.config.devices.first())
+        {
+            self.select(device.name.clone(), cx);
+        } else {
+            self.selected = None;
+        }
+    }
+
     fn select(&mut self, name: String, cx: &mut Context<Self>) {
         self.selected = Some(name.clone());
-        if let Some(device) = self.selected_device().cloned()
-            && !self.tv.contains_key(&name)
-            && self.current_work.is_none()
-        {
-            match Client::is_paired(&device, &self.state_dir) {
-                Ok(true) => self.start(device, Work::Refresh, cx),
-                Ok(false) => {}
-                Err(error) => {
-                    self.tv.entry(name).or_default().notice = Some((format!("{error:#}"), true))
-                }
-            }
+        if let Some(device) = self.selected_device() {
+            let pairing = Client::is_paired(device, &self.state_dir);
+            self.tv.entry(name).or_default().sync_pairing(pairing);
+            self.refresh_if_needed(cx);
         }
         cx.notify();
     }
 
-    fn start_selected(&mut self, work: Work, cx: &mut Context<Self>) {
-        if let Some(device) = self.selected_device().cloned() {
-            self.start(device, work, cx);
+    fn refresh_if_needed(&mut self, cx: &mut Context<Self>) {
+        if let Some(name) = &self.selected
+            && self.tv.get(name).is_some_and(TvState::needs_refresh)
+        {
+            self.start_selected(Work::Refresh, cx);
         }
     }
 
-    fn start(&mut self, device: Device, work: Work, cx: &mut Context<Self>) {
+    fn start_selected(&mut self, work: Work, cx: &mut Context<Self>) {
         if self.current_work.is_some() {
             return;
         }
+        let Some(device) = self.selected_device().cloned() else {
+            return;
+        };
         let name = device.name.clone();
         let state = self.state_dir.clone();
-        self.tv.entry(name.clone()).or_default().notice = None;
+        self.tv.entry(name.clone()).or_default().clear_feedback();
         self.current_work = Some((name.clone(), work.description()));
         let task = self.runtime.spawn(async move {
             let result = work.run(&device, &state).await;
@@ -203,11 +228,15 @@ impl Desktop {
             let completed = task.await;
             let _ = entity.update(cx, |desktop, cx| {
                 desktop.current_work = None;
+                let changed = desktop.selected.as_ref() != Some(&name);
                 match completed {
                     Ok((work, result)) => desktop.finished(name, work, result, cx),
                     Err(error) => {
-                        desktop.tv.entry(name).or_default().notice = Some((error.to_string(), true))
+                        desktop.tv.entry(name).or_default().error = Some(error.to_string())
                     }
+                }
+                if changed {
+                    desktop.refresh_if_needed(cx);
                 }
                 cx.notify();
             });
@@ -224,58 +253,33 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let tv = self.tv.entry(name.clone()).or_default();
-        let value = match result {
-            Ok(value) => value,
-            Err(error) => {
-                if matches!(work, Work::Refresh) {
-                    *tv = TvState::default();
-                }
-                if matches!(&self.dialog, Some(Dialog::Apps { name: target, .. }) if target == &name)
-                {
-                    self.dialog = None;
-                }
-                tv.notice = Some((format!("{error:#}"), true));
-                return;
-            }
+        let apps_dialog = match &mut self.dialog {
+            Some(Dialog::Apps(dialog)) if dialog.name == name => Some(dialog),
+            _ => None,
         };
-        match work {
-            Work::Refresh => {
-                tv.power = value["power"]["state"].as_str().map(str::to_owned);
-                (tv.volume, tv.mute) = audio_state(&value["audio"]);
-            }
-            Work::Pair => {
-                if let Some(device) = self
-                    .config
-                    .devices
-                    .iter()
-                    .find(|device| device.name == name)
-                    .cloned()
-                {
-                    self.start(device, Work::Refresh, cx);
+        match result {
+            Err(error) => {
+                tv.failed(&work, error);
+                if apps_dialog.is_some() {
+                    self.close(cx);
                 }
             }
-            Work::Apps => {
-                if let Some(Dialog::Apps {
-                    name: target, apps, ..
-                }) = &mut self.dialog
-                    && target == &name
-                {
-                    *apps = Some(installed_apps(&value));
-                }
-            }
-            Work::Control(command, note) => {
-                tv.notice = Some((value["skipped"].as_str().unwrap_or(note).to_owned(), false));
-                match command {
-                    Command::PowerOn | Command::ScreenOn => tv.power = Some("Active".into()),
-                    Command::PowerOff => {
-                        tv.power = Some(value["state"].as_str().unwrap_or("Powered off").into())
+            Ok(value) => match work {
+                Work::Pair => {
+                    tv.reset_after_pairing();
+                    if self.selected.as_ref() == Some(&name) {
+                        self.start_selected(Work::Refresh, cx);
                     }
-                    Command::ScreenOff => tv.power = Some("Screen Off".into()),
-                    Command::Volume { level } => tv.volume = level,
-                    Command::Mute { mode } => tv.mute = Some(matches!(mode, Switch::On)),
-                    _ => {}
                 }
-            }
+                Work::Apps => {
+                    if let Some(dialog) = apps_dialog {
+                        let query = dialog.search.state().read(cx).value();
+                        dialog.set_apps(installed_apps(&value), query.as_ref());
+                    }
+                }
+                Work::Refresh => tv.refresh(&value),
+                Work::Control(command) => tv.controlled(command, &value),
+            },
         }
     }
 
@@ -370,12 +374,7 @@ impl Desktop {
             automation,
         };
         self.file.save(&config)?;
-        self.config = config;
-        self.selected = None;
-        self.tv.clear();
-        if let Some(name) = next {
-            self.select(name, cx);
-        }
+        self.apply_config(config, next, cx);
         Ok(())
     }
 

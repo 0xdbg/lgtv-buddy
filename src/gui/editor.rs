@@ -120,7 +120,7 @@ impl DeviceDraft {
                 .address
                 .trim()
                 .parse()
-                .context("Enter a valid IPv4 address.")?,
+                .map_err(|_| anyhow::anyhow!("Enter an IPv4 address such as 192.168.1.50."))?,
             macs: self
                 .macs
                 .split(|character: char| character == ',' || character.is_whitespace())
